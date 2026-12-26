@@ -1,0 +1,48 @@
+x-python: &sandbox
+  image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+  user: "65534:65534"
+  networks: [lab]
+  cap_drop: [ALL]
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  app:
+    <<: *sandbox
+    tmpfs:
+      - /tmp:mode=1777,size=1m
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir /tmp/stable /tmp/preview
+        echo stable > /tmp/stable/quote
+        echo preview > /tmp/preview/quote
+        python -m http.server 8080 --directory /tmp/stable &
+        exec python -m http.server 8081 --directory /tmp/preview
+  proxy:
+    image: envoyproxy/envoy:v1.40-latest@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+    depends_on: [app]
+    network_mode: service:app
+    entrypoint: ["/usr/local/bin/envoy"]
+    command: ["-c", "/etc/envoy/route.yaml", "--concurrency", "1", "--log-level", "warning"]
+    user: "65534:65534"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    volumes:
+      - ./.private/local.yaml:/etc/envoy/route.yaml:ro
+  test:
+    <<: *sandbox
+    environment: { TARGET: app }
+    depends_on: [proxy]
+    working_dir: /test
+    volumes:
+      - ./probe.py:/test/probe.py:ro
+      - ./check.py:/test/check.py:ro
+    command: ["python", "-B", "check.py", "local"]
+
+networks:
+  lab:
+    internal: true
